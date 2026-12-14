@@ -1,8 +1,8 @@
 // Rebuilds the golden fixtures from demo_sketches with the pinned toolchain (needs arduino-cli).
 // Usage: yarn golden:update
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { Compiler } from "../packages/server/compiler.ts";
-import { loadConfig } from "../packages/server/config.ts";
+import { Compiler } from "../packages/compiler/compiler.ts";
+import { loadConfig } from "../packages/compiler/config.ts";
 import { parseSketchConfig } from "../packages/engine/src/sketch-config.ts";
 import { runGolden } from "../packages/engine/test/golden.ts";
 

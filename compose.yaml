@@ -1,19 +1,64 @@
+x-sketch-limits: &sketch-limits
+  MAX_SKETCH_FILES: ${MAX_SKETCH_FILES:-64}
+  MAX_SKETCH_BYTES: ${MAX_SKETCH_BYTES:-1048576}
+
 services:
+  # API server: projects (the `projects` volume) and the /api/compile proxy to `compiler`.
   server:
     image: ledsim-server:latest
     build: .
     restart: unless-stopped
     environment:
-      MAX_SKETCH_FILES: ${MAX_SKETCH_FILES:-64}
-      MAX_SKETCH_BYTES: ${MAX_SKETCH_BYTES:-1048576}
+      <<: *sketch-limits
+      COMPILER_URL: http://compiler:3002
     volumes:
       - projects:/home/builder/data
+    networks: [default, build]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/api/health"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
       interval: 30s
       timeout: 5s
       start_period: 20s
+    depends_on:
+      compiler:
+        condition: service_healthy
     # Not published: only reachable through the web service's /api proxy.
+
+  # Compile service: runs untrusted sketches through arduino-cli, so it gets no project data,
+  # a read-only filesystem and only the internal `build` network (no Internet access).
+  compiler:
+    image: ledsim-compiler:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.compiler
+    restart: unless-stopped
+    environment:
+      <<: *sketch-limits
+    networks: [build]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 1g
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3002/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
 
   web:
     image: ledsim-web:latest
@@ -28,6 +73,12 @@ services:
     depends_on:
       server:
         condition: service_healthy
+
+networks:
+  default:
+  # Internal: containers on it reach each other, but not the outside world.
+  build:
+    internal: true
 
 volumes:
   projects:

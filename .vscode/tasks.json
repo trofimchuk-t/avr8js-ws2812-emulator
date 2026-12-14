@@ -1,0 +1,60 @@
+{
+  // Terminal → Run Task… → "dev: all" (also the default build task, ⇧⌘B / Ctrl+Shift+B):
+  // the compile service, the API server and the web app, each in its own terminal.
+  // `yarn dev` does the same in a single terminal.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "dev: all",
+      "dependsOn": ["dev: compiler", "dev: server", "dev: web"],
+      "dependsOrder": "parallel",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "dev: compiler",
+      "type": "shell",
+      "command": "yarn compiler",
+      "isBackground": true,
+      "presentation": { "group": "dev", "panel": "dedicated" },
+      "problemMatcher": {
+        "owner": "dev",
+        "pattern": { "regexp": "^\\b$" },
+        "background": {
+          "beginsPattern": "\\$ node main\\.ts",
+          "endsPattern": "Server listening at|Error"
+        }
+      }
+    },
+    {
+      "label": "dev: server",
+      "type": "shell",
+      "command": "yarn server",
+      "isBackground": true,
+      "presentation": { "group": "dev", "panel": "dedicated" },
+      "problemMatcher": {
+        "owner": "dev",
+        "pattern": { "regexp": "^\\b$" },
+        "background": {
+          "beginsPattern": "\\$ node main\\.ts",
+          "endsPattern": "Server listening at|Error"
+        }
+      }
+    },
+    {
+      "label": "dev: web",
+      "type": "shell",
+      "command": "yarn start",
+      "isBackground": true,
+      "presentation": { "group": "dev", "panel": "dedicated" },
+      "problemMatcher": {
+        "owner": "dev",
+        "pattern": { "regexp": "^\\b$" },
+        "background": {
+          "beginsPattern": "\\$ vite",
+          "endsPattern": "ready in|Local:"
+        }
+      }
+    }
+  ]
+}

@@ -19,12 +19,13 @@ Yarn 1 workspaces, Node 24 і Yarn зафіксовано через Volta (у �
 |---|---|
 | `packages/engine` (`@avr8js-ws2812/engine`) | Рушій без DOM: CPU, декодер WS2812, `createSimulation`. Працює в браузері й у Node. |
 | `packages/web` (`@avr8js-ws2812/web`) | Фронтенд на Vite: редактор, кнопки, матриця, панелі виводу. |
-| `packages/server` (`@avr8js-ws2812/server`) | Fastify-сервер компіляції. |
+| `packages/server` (`@avr8js-ws2812/server`) | Fastify API-сервер: проєкти, проксі `/api/compile`. |
+| `packages/compiler` (`@avr8js-ws2812/compiler`) | Сервіс компіляції без стану (`arduino-cli`). |
 
 Корінь: `tsconfig.base.json` (спільні опції), `eslint.config.js`, `.prettierrc.json`,
 `scripts/update-golden.ts`, `demo_sketches/*.ino`, `Dockerfile`.
 
-Запуск: `yarn server` (порт 3001) і `yarn start` (Vite, порт 3000, проксує `/api` на сервер).
+Запуск: `yarn compiler` (порт 3002), `yarn server` (порт 3001) і `yarn start` (Vite, порт 3000, проксує `/api` на сервер).
 Перевірки: `yarn run check` (typecheck у кожному пакеті, ESLint, Prettier, Vitest). Звичайний
 `yarn check` викликає вбудовану команду Yarn, тому потрібен саме `yarn run`.
 
@@ -34,7 +35,7 @@ Yarn 1 workspaces, Node 24 і Yarn зафіксовано через Volta (у �
 скетч у Monaco
    │  Run
    ▼
-web/compile.ts ──POST──► /api/compile (packages/server, arduino-cli) ──► { stdout, stderr, hex }
+web/compile.ts ──POST──► /api/compile (packages/server) ──POST──► /compile (packages/compiler, arduino-cli) ──► { stdout, stderr, hex }
    │
    ▼
 engine: createSimulation({ hex, led, onFrame, onSerial, onProgress })
@@ -143,19 +144,34 @@ createSimulation({ hex, led: LedConfig, onFrame, onSerial, onProgress }): Simula
 
 ## `packages/server`
 
-Fastify, запуск `yarn server` (`node main.ts`, Node виконує `.ts` напряму).
+Fastify API-сервер, запуск `yarn server` (`node main.ts`, Node виконує `.ts` напряму).
 
 | Файл | Призначення |
 |---|---|
-| `main.ts` | Читає конфіг, перевіряє тулчейн (`verifyToolchain`), слухає `HOST`/`PORT` (за замовчуванням `127.0.0.1:3001`). |
-| `app.ts` | `POST /api/compile` (`{ sketch }` → `{ stdout, stderr, hex }`), `GET /api/health`. Помилки: 400 (порожній `sketch`), 413 (завеликий), 503 з `Retry-After` (черга повна). |
-| `compiler.ts` | `Compiler`: `arduino-cli compile` через `execFile` (масив аргументів, без shell) у тимчасовому каталозі, який видаляється після збірки. Кеш за sha256(тулчейн + скетч), спільні збірки для однакових запитів, чистка тимчасових шляхів у виводі. Помилка компіляції — відповідь 200 з порожнім `hex`. |
+| `main.ts` | Читає конфіг, відкриває сховище проєктів, слухає `HOST`/`PORT` (за замовчуванням `127.0.0.1:3001`). |
+| `app.ts` | `POST /api/compile` (`{ files, main? }` або `{ sketch }` → `{ stdout, stderr, hex }`): перевіряє скетч і передає його сервісу компіляції. Помилки: 400/413 (скетч), 503 з `Retry-After` (черга сервісу повна), 502 (сервіс недоступний), 504 (`COMPILE_TIMEOUT_MS`). Також маршрути проєктів і `GET /api/health`. |
+| `compile-client.ts` | `HttpCompileClient`: `POST {COMPILER_URL}/compile`, перетворює відповіді сервісу на `CompileServiceError`. |
+| `config.ts` | Ліміти скетча, `COMPILER_URL`, `COMPILE_TIMEOUT_MS`, `DATA_DIR`. |
+| `server.test.ts` | HTTP-шар і `HttpCompileClient` проти справжнього застосунку сервісу компіляції із заглушкою замість `arduino-cli`. |
+
+## `packages/compiler`
+
+Сервіс компіляції без стану, запуск `yarn compiler` (порт 3002). Окремий сервіс, щоб
+`arduino-cli`, який збирає недовірений код, не працював поруч із даними проєктів: у compose без
+тому, з read-only FS (записувати можна лише в tmpfs `/tmp`) і лише у внутрішній мережі `build`.
+
+| Файл | Призначення |
+|---|---|
+| `main.ts` | Читає конфіг, перевіряє тулчейн (`verifyToolchain`), слухає `HOST`/`PORT`. |
+| `app.ts` | `POST /compile` (`{ files, main? }`, перевіряє скетч ще раз), `GET /health` (з `toolchain`). 503 з `Retry-After`, коли черга повна. |
+| `compiler.ts` | `Compiler`: `arduino-cli compile` через `execFile` (масив аргументів, без shell) у тимчасовому каталозі (разом із `--build-path`), який видаляється після збірки. Кеш за sha256(тулчейн + скетч), спільні збірки для однакових запитів, чистка тимчасових шляхів у виводі. Помилка компіляції — відповідь 200 з порожнім `hex`. |
 | `config.ts` | Закріплений тулчейн (`arduino:avr:uno`, ядро `arduino:avr@1.8.8`, FastLED 3.6.0) і ліміти з env: `MAX_SKETCH_FILES` (64), `MAX_SKETCH_BYTES` (1 MiB), `BUILD_TIMEOUT_MS`, `MAX_CONCURRENT_BUILDS`, `MAX_QUEUED_BUILDS`, `CACHE_ENTRIES`, `ARDUINO_CLI`. |
 | `semaphore.ts` | `BuildQueue` з обмеженою чергою, `QueueFullError`. |
-| `server.test.ts` | Тести черги, компілятора, HTTP-шару; тест із реальним `arduino-cli` пропускається, якщо CLI немає. |
+| `compiler.test.ts` | Тести черги, компілятора, HTTP-шару; тест із реальним `arduino-cli` пропускається, якщо CLI немає. |
 
 Версія FastLED закріплена, бо від неї залежать таймінги, під які налаштовано `MARGIN`.
-`Dockerfile` збирає той самий тулчейн; сервер не стартує при розбіжності версій.
+`Dockerfile.compiler` збирає той самий тулчейн; сервіс не стартує при розбіжності версій.
+`Dockerfile` (API-сервер) тулчейна не має.
 
 ## Жорстко закладені припущення
 

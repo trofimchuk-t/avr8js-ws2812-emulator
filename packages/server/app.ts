@@ -1,18 +1,18 @@
 import Fastify from "fastify";
-import { Compiler } from "./compiler.ts";
+import { CompileServiceError, type CompileClient } from "./compile-client.ts";
 import type { ServerConfig } from "./config.ts";
 import { registerProjectRoutes } from "./projects/routes.ts";
 import type { ProjectService } from "./projects/service.ts";
-import { QueueFullError } from "./semaphore.ts";
-import { SketchFilesError, validateSketchFiles } from "@avr8js-ws2812/engine";
+import { SketchFilesError, sketchBodyLimit, validateSketchFiles } from "@avr8js-ws2812/engine";
 
-export function buildApp(config: ServerConfig, compiler: Compiler, projects: ProjectService) {
-  // bodyLimit leaves room for JSON escaping around maxSketchBytes of source plus file names.
+export function buildApp(config: ServerConfig, compiler: CompileClient, projects: ProjectService) {
   const app = Fastify({
     logger: process.env.NODE_ENV !== "test",
-    bodyLimit: config.maxSketchBytes * 2 + config.maxSketchFiles * 256 + 1024,
+    bodyLimit: sketchBodyLimit(config),
   });
 
+  // Validated here, then built by the compile service (`packages/compiler`), which runs in its
+  // own container without the project data.
   // Body: `{ files: [{ name, content }], main? }`, or the single-file form `{ sketch }`.
   app.post("/api/compile", async (request, reply) => {
     const body = (request.body ?? {}) as { sketch?: unknown; files?: unknown; main?: unknown };
@@ -34,11 +34,10 @@ export function buildApp(config: ServerConfig, compiler: Compiler, projects: Pro
       if (err instanceof SketchFilesError) {
         return reply.code(err.status).send({ error: err.message });
       }
-      if (err instanceof QueueFullError) {
-        return reply
-          .code(503)
-          .header("Retry-After", "5")
-          .send({ error: "Too many builds, try again shortly" });
+      if (err instanceof CompileServiceError) {
+        if (err.status >= 500 && err.status !== 503) request.log.error(err.message);
+        if (err.retryAfter) reply.header("Retry-After", err.retryAfter);
+        return reply.code(err.status).send({ error: err.message });
       }
       throw err;
     }

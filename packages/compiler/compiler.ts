@@ -4,13 +4,13 @@ import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { CORE, FQBN, LIBRARIES, TOOLCHAIN_ID, type ServerConfig } from "./config.ts";
+import { CORE, FQBN, LIBRARIES, TOOLCHAIN_ID, type CompilerConfig } from "./config.ts";
 import { BuildQueue } from "./semaphore.ts";
 import type { ValidatedSketch } from "@avr8js-ws2812/engine";
 
 const execFileAsync = promisify(execFile);
 
-/** Same shape as `IHexiResult` in `src/compile.ts`. */
+/** Response of `POST /compile`; the API server passes it on unchanged. */
 export interface CompileResult {
   stdout: string;
   stderr: string;
@@ -30,10 +30,10 @@ export class Compiler {
   private readonly inflight = new Map<string, Promise<CompileResult>>();
   private readonly queue: BuildQueue;
 
-  private readonly config: ServerConfig;
+  private readonly config: CompilerConfig;
   private readonly exec: Exec;
 
-  constructor(config: ServerConfig, exec: Exec = defaultExec) {
+  constructor(config: CompilerConfig, exec: Exec = defaultExec) {
     this.config = config;
     this.exec = exec;
     this.queue = new BuildQueue(config.maxConcurrentBuilds, config.maxQueuedBuilds);
@@ -112,6 +112,9 @@ export class Compiler {
     const root = join(tmpdir(), "ws2812-build-" + id);
     const dir = join(root, id);
     const out = join(root, "out");
+    // Inside `root`, so it is removed with it: the default (in the build cache) would keep a
+    // folder per build, since every build has a new sketch name.
+    const build = join(root, "build");
     // The compiler prints resolved paths (e.g. /private/var on macOS), so clean those too.
     let real: string;
     try {
@@ -129,7 +132,17 @@ export class Compiler {
         // execFile with an argument array: no shell, the sketch text never reaches a command line.
         ({ stdout, stderr } = await this.exec(
           this.config.cliPath,
-          ["compile", "--no-color", "--fqbn", FQBN, "--output-dir", out, dir],
+          [
+            "compile",
+            "--no-color",
+            "--fqbn",
+            FQBN,
+            "--build-path",
+            build,
+            "--output-dir",
+            out,
+            dir,
+          ],
           { timeout: this.config.buildTimeoutMs, maxBuffer: 10_000_000 },
         ));
       } catch (err) {

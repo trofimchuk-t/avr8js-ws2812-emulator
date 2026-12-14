@@ -9,6 +9,17 @@ export interface SketchFileLimits {
   maxSketchBytes: number;
 }
 
+/** Defaults of the server env `MAX_SKETCH_FILES` / `MAX_SKETCH_BYTES`. */
+export const DEFAULT_SKETCH_FILE_LIMITS: SketchFileLimits = {
+  maxSketchFiles: 64,
+  maxSketchBytes: 1024 * 1024,
+};
+
+/** Request body limit for a sketch: room for JSON escaping around the source plus file names. */
+export function sketchBodyLimit(limits: SketchFileLimits) {
+  return limits.maxSketchBytes * 2 + limits.maxSketchFiles * 256 + 1024;
+}
+
 export interface ValidatedSketch {
   /** Name of the main `.ino` file. */
   main: string;

@@ -14,7 +14,12 @@ export default tseslint.config(
     },
   },
   {
-    files: ["packages/server/**/*.ts", "packages/engine/**/*.ts", "scripts/**/*.ts"],
+    files: [
+      "packages/server/**/*.ts",
+      "packages/compiler/**/*.ts",
+      "packages/engine/**/*.ts",
+      "scripts/**/*.ts",
+    ],
     languageOptions: { globals: globals.node },
   },
   prettier,

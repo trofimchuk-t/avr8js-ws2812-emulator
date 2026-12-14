@@ -1,137 +1,32 @@
-import { execFileSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.ts";
-import { Compiler, type Exec } from "./compiler.ts";
+import {
+  CompileServiceError,
+  HttpCompileClient,
+  type CompileClient,
+  type CompileResult,
+} from "./compile-client.ts";
 import { loadConfig } from "./config.ts";
 import { memoryProjects } from "./projects/test-helpers.ts";
-import { BuildQueue, QueueFullError } from "./semaphore.ts";
-import { validateSketchFiles, type SketchFile } from "@avr8js-ws2812/engine";
+import { buildApp as buildCompilerApp } from "../compiler/app.ts";
+import { Compiler, type Exec } from "../compiler/compiler.ts";
+import { loadConfig as loadCompilerConfig } from "../compiler/config.ts";
+import type { ValidatedSketch } from "@avr8js-ws2812/engine";
 
 const config = { ...loadConfig(), maxSketchBytes: 1000, maxSketchFiles: 4 };
 
-function sketchOf(files: SketchFile[], main?: string) {
-  return validateSketchFiles(files, main, config);
-}
-const one = (content: string) => sketchOf([{ name: "sketch.ino", content }]);
-
-function fakeExec(calls: string[][] = []): Exec {
-  return async (_file, args) => {
-    calls.push(args);
-    const dir = args[args.length - 1];
-    const out = args[args.indexOf("--output-dir") + 1];
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    await mkdir(out, { recursive: true });
-    const id = dir.slice(dir.lastIndexOf("/") + 1);
-    await writeFile(`${out}/${id}.ino.hex`, ":00000001FF\n");
-    return { stdout: `Sketch uses 10 bytes\nUsed platform ${dir}\n`, stderr: "" };
+function fakeClient(seen: ValidatedSketch[] = []): CompileClient {
+  return {
+    async compile(sketch) {
+      seen.push(sketch);
+      return { stdout: "", stderr: "", hex: ":00000001FF\n" };
+    },
   };
 }
 
-describe("BuildQueue", () => {
-  it("limits concurrency and rejects when the queue is full", async () => {
-    const q = new BuildQueue(1, 1);
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const first = q.run(() => gate);
-    const second = q.run(async () => "second");
-    await expect(q.run(async () => "third")).rejects.toBeInstanceOf(QueueFullError);
-    release();
-    await first;
-    expect(await second).toBe("second");
-    expect(await q.run(async () => "after")).toBe("after");
-  });
-});
-
-describe("Compiler", () => {
-  it("returns hex, hides temp paths and caches by sketch", async () => {
-    const calls: string[][] = [];
-    const c = new Compiler(config, fakeExec(calls));
-    const a = await c.compile(one("void setup(){}"));
-    expect(a.hex).toContain(":00000001FF");
-    expect(a.stdout).toBe("Sketch uses 10 bytes");
-    expect(a.stdout).not.toContain("ws2812-build");
-    await c.compile(one("void setup(){}"));
-    expect(calls).toHaveLength(1);
-    await c.compile(one("void loop(){}"));
-    expect(calls).toHaveLength(2);
-  });
-
-  it("shares one build between concurrent identical requests", async () => {
-    const calls: string[][] = [];
-    const c = new Compiler(config, fakeExec(calls));
-    await Promise.all([c.compile(one("x")), c.compile(one("x")), c.compile(one("x"))]);
-    expect(calls).toHaveLength(1);
-  });
-
-  it("returns compiler errors with an empty hex", async () => {
-    const exec: Exec = async (_f, args) => {
-      throw Object.assign(new Error("failed"), {
-        stdout: "",
-        stderr: `${args[args.length - 1]}: error`,
-      });
-    };
-    const r = await new Compiler(config, exec).compile(one("bad"));
-    expect(r.hex).toBe("");
-    expect(r.stderr).toContain("<tmp>");
-  });
-
-  it("writes every file and maps errors back to the user's file names", async () => {
-    let written: string[] = [];
-    const exec: Exec = async (_f, args) => {
-      const dir = args[args.length - 1];
-      const { readdir } = await import("node:fs/promises");
-      written = (await readdir(dir)).sort();
-      throw Object.assign(new Error("failed"), {
-        stdout: "",
-        stderr: `${dir}/config.h:3: error\n${dir}/${dir.slice(dir.lastIndexOf("/") + 1)}.ino:1: error`,
-      });
-    };
-    const r = await new Compiler(config, exec).compile(
-      sketchOf(
-        [
-          { name: "main.ino", content: '#include "config.h"' },
-          { name: "config.h", content: "#define N 3" },
-          { name: "util.cpp", content: "" },
-        ],
-        "main.ino",
-      ),
-    );
-    expect(written).toHaveLength(3);
-    expect(written).toContain("config.h");
-    expect(written).toContain("util.cpp");
-    expect(written.filter((n) => n.endsWith(".ino"))).toHaveLength(1);
-    expect(r.stderr).toBe("config.h:3: error\nmain.ino:1: error");
-  });
-
-  it("keys the cache by every file, the main file and boundaries", () => {
-    const f = (name: string, content: string) => ({ name, content });
-    const key = (files: SketchFile[], main?: string) => Compiler.cacheKey(sketchOf(files, main));
-    const a = [f("a.ino", "x"), f("b.h", "y")];
-    expect(key(a)).toBe(key([...a].reverse()));
-    expect(key(a)).not.toBe(key([f("a.ino", "x"), f("b.h", "z")]));
-    expect(key(a)).not.toBe(key([f("a.ino", "x"), f("c.h", "y")]));
-    expect(key([f("a.ino", "xb.h"), f("c.h", "")])).not.toBe(key([f("a.ino", "x"), f("b.h", "")]));
-    const two = [f("a.ino", "x"), f("b.ino", "y")];
-    expect(key(two, "a.ino")).not.toBe(key(two, "b.ino"));
-  });
-
-  it("reports timeouts", async () => {
-    const exec: Exec = async () => {
-      throw Object.assign(new Error("t"), { killed: true });
-    };
-    expect((await new Compiler(config, exec).compile(one("slow"))).stderr).toBe("Build timed out");
-  });
-
-  it("passes arguments as an array, never via a shell", async () => {
-    const calls: string[][] = [];
-    await new Compiler(config, fakeExec(calls)).compile(one("$(rm -rf /)"));
-    expect(calls[0]).toContain("arduino:avr:uno");
-    expect(calls[0].join(" ")).not.toContain("rm -rf");
-  });
-});
-
 describe("POST /api/compile", () => {
-  const app = buildApp(config, new Compiler(config, fakeExec()), memoryProjects());
+  const app = buildApp(config, fakeClient(), memoryProjects());
   const post = (payload: unknown) =>
     app.inject({ method: "POST", url: "/api/compile", payload: payload as object });
 
@@ -139,6 +34,14 @@ describe("POST /api/compile", () => {
     const res = await post({ sketch: "void setup(){}" });
     expect(res.statusCode).toBe(200);
     expect(Object.keys(res.json()).sort()).toEqual(["hex", "stderr", "stdout"]);
+  });
+
+  it("forwards only validated sketches", async () => {
+    const seen: ValidatedSketch[] = [];
+    const app = buildApp(config, fakeClient(seen), memoryProjects());
+    await app.inject({ method: "POST", url: "/api/compile", payload: { sketch: "x" } });
+    await app.inject({ method: "POST", url: "/api/compile", payload: { sketch: " " } });
+    expect(seen).toEqual([{ main: "sketch.ino", files: [{ name: "sketch.ino", content: "x" }] }]);
   });
 
   it("rejects a missing or empty sketch", async () => {
@@ -189,60 +92,104 @@ describe("POST /api/compile", () => {
   });
 });
 
-const hasCli = (() => {
-  try {
-    execFileSync("arduino-cli", ["version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-})();
-
-describe.skipIf(!hasCli)("real arduino-cli", () => {
-  it("has the pinned toolchain and compiles a sketch", async () => {
-    const c = new Compiler(loadConfig());
-    await c.verifyToolchain();
-    const r = await c.compile(one("void setup(){} void loop(){}"));
-    expect(r.hex).toMatch(/^:/);
-    const bad = await c.compile(one("void setup(){ nope }"));
-    expect(bad.hex).toBe("");
-    expect(bad.stderr).toContain("sketch.ino");
-    expect(bad.stderr).not.toMatch(/\/(private|var|tmp)\//);
-    expect(bad.stderr).not.toContain("\u001b");
-  }, 120_000);
-
-  it("compiles a sketch split over several files", async () => {
-    const c = new Compiler(loadConfig());
-    const ok = await c.compile(
-      sketchOf(
-        [
-          {
-            name: "main.ino",
-            content: '#include "config.h"\nvoid setup(){ helper(N); }\nvoid loop(){}',
-          },
-          { name: "config.h", content: "#define N 3\nvoid helper(int n);" },
-          {
-            name: "helper.cpp",
-            content: "#include <Arduino.h>\nvoid helper(int n){ pinMode(n, OUTPUT); }",
-          },
-          { name: "extra.ino", content: "int extra(){ return 1; }" },
-        ],
-        "main.ino",
-      ),
+describe("POST /api/compile errors of the compile service", () => {
+  const failing = (err: Error) =>
+    buildApp(
+      config,
+      {
+        compile: async () => {
+          throw err;
+        },
+      },
+      memoryProjects(),
     );
-    expect(ok.stderr).toBe("");
-    expect(ok.hex).toMatch(/^:/);
-    const bad = await c.compile(
-      sketchOf(
-        [
-          { name: "main.ino", content: "void setup(){}\nvoid loop(){}" },
-          { name: "helper.cpp", content: "void helper(){ nope }" },
-        ],
-        "main.ino",
-      ),
-    );
-    expect(bad.hex).toBe("");
-    expect(bad.stderr).toContain("helper.cpp:1");
-    expect(bad.stderr).not.toMatch(/\/(private|var|tmp)\//);
-  }, 120_000);
+  const post = (app: ReturnType<typeof buildApp>) =>
+    app.inject({ method: "POST", url: "/api/compile", payload: { sketch: "void setup(){}" } });
+
+  it("passes on a full queue with Retry-After", async () => {
+    const res = await post(failing(new CompileServiceError(503, "busy", "5")));
+    expect(res.statusCode).toBe(503);
+    expect(res.headers["retry-after"]).toBe("5");
+  });
+
+  it("answers 502 when the service is unreachable", async () => {
+    const res = await post(failing(new CompileServiceError(502, "Compile service is unavailable")));
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error).toContain("unavailable");
+  });
+});
+
+describe("HttpCompileClient against the compile service", () => {
+  // The real compile service app, with arduino-cli replaced by a stub.
+  const exec: Exec = async (_file, args) => {
+    const dir = args[args.length - 1];
+    const out = args[args.indexOf("--output-dir") + 1];
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    await mkdir(out, { recursive: true });
+    const id = dir.slice(dir.lastIndexOf("/") + 1);
+    await writeFile(`${out}/${id}.ino.hex`, ":00000001FF\n");
+    return { stdout: "Sketch uses 10 bytes\n", stderr: "" };
+  };
+  const compilerConfig = { ...loadCompilerConfig(), maxSketchBytes: 1000, maxSketchFiles: 4 };
+  const service = buildCompilerApp(compilerConfig, new Compiler(compilerConfig, exec));
+  let baseUrl = "";
+
+  beforeAll(async () => {
+    await service.listen({ port: 0, host: "127.0.0.1" });
+    baseUrl = `http://127.0.0.1:${(service.server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => service.close());
+
+  const sketch: ValidatedSketch = {
+    main: "a.ino",
+    files: [
+      { name: "a.ino", content: "void setup(){}" },
+      { name: "b.h", content: "" },
+    ],
+  };
+
+  it("compiles through the API route", async () => {
+    const app = buildApp(config, new HttpCompileClient(baseUrl, 5000), memoryProjects());
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/compile",
+      payload: { files: sketch.files, main: "a.ino" },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as CompileResult;
+    expect(body.hex).toContain(":00000001FF");
+    expect(body.stdout).toBe("Sketch uses 10 bytes");
+  });
+
+  it("passes on the service's own validation errors", async () => {
+    const big = { main: "a.ino", files: [{ name: "a.ino", content: "a".repeat(2000) }] };
+    const err = await new HttpCompileClient(baseUrl, 5000).compile(big).catch((e) => e);
+    expect(err).toBeInstanceOf(CompileServiceError);
+    expect(err.status).toBe(413);
+  });
+
+  it("reports an unreachable service as 502", async () => {
+    // Port 1 is never listening.
+    const err = await new HttpCompileClient("http://127.0.0.1:1", 5000)
+      .compile(sketch)
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(CompileServiceError);
+    expect(err.status).toBe(502);
+  });
+
+  it("reports a slow service as 504", async () => {
+    // Never answers; rejects only when the client's timeout aborts it.
+    const never: typeof fetch = (_input, init) =>
+      new Promise((_, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)),
+      );
+    const err = await new HttpCompileClient(baseUrl, 20, never).compile(sketch).catch((e) => e);
+    expect(err.status).toBe(504);
+  });
+
+  it("rejects a malformed answer", async () => {
+    const odd: typeof fetch = async () => new Response(JSON.stringify({ hex: 1 }));
+    const err = await new HttpCompileClient(baseUrl, 5000, odd).compile(sketch).catch((e) => e);
+    expect(err.status).toBe(502);
+  });
 });

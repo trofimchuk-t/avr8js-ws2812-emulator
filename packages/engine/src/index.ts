@@ -31,7 +31,13 @@ export { arduinoPinToPort } from "./pins.ts";
 export type { PinMapping } from "./pins.ts";
 export { parseSketchConfig } from "./sketch-config.ts";
 export type { SketchConfigResult } from "./sketch-config.ts";
-export { SketchFilesError, isValidSketchFileName, validateSketchFiles } from "./sketch-files.ts";
+export {
+  DEFAULT_SKETCH_FILE_LIMITS,
+  SketchFilesError,
+  isValidSketchFileName,
+  sketchBodyLimit,
+  validateSketchFiles,
+} from "./sketch-files.ts";
 export type { SketchFile, SketchFileLimits, ValidatedSketch } from "./sketch-files.ts";
 export {
   DEFAULT_SERIAL_CONFIG,

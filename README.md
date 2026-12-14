@@ -17,7 +17,7 @@ First, install the project dependencies by running:
 yarn install
 ```
 
-Sketches are compiled by a local server that wraps [arduino-cli](https://arduino.github.io/arduino-cli/). Install the pinned toolchain once (the server refuses to start if the versions differ, see `packages/server/config.ts`):
+The backend is two services: the API server (`packages/server`: projects and `/api/compile`) and the compile service (`packages/compiler`), which wraps [arduino-cli](https://arduino.github.io/arduino-cli/). The API server validates a sketch and forwards it to the compile service, which in Docker runs in its own container without the project data. Install the pinned toolchain once (the compile service refuses to start if the versions differ, see `packages/compiler/config.ts`):
 
 ```sh
 brew install arduino-cli   # or see the arduino-cli install docs
@@ -26,29 +26,39 @@ arduino-cli core install arduino:avr@1.8.8
 arduino-cli lib install FastLED@3.6.0
 ```
 
-Then start the compile server and the web app in two terminals:
+Then start the compile service, the API server and the web app together:
 
 ```sh
-yarn server   # http://127.0.0.1:3001
-yarn start
+yarn dev        # all three in one terminal (concurrently); Ctrl+C or a crash stops them all
 ```
 
-Alternatively, build the `Dockerfile`, which contains the same toolchain.
+In VS Code, run the task **dev: all** (Terminal → Run Build Task…, ⇧⌘B / Ctrl+Shift+B), which starts each in its own terminal. Or start them separately:
 
-The server is configured through environment variables (see `packages/server/config.ts`):
+```sh
+yarn compiler   # http://127.0.0.1:3002
+yarn server     # http://127.0.0.1:3001
+yarn start      # http://localhost:3000
+```
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `MAX_SKETCH_FILES` | `64` | Files in one project |
-| `MAX_SKETCH_BYTES` | `1048576` (1 MiB) | Total size of a project's files, in UTF-8 bytes |
-| `BUILD_TIMEOUT_MS` | `60000` | Time limit of one build |
-| `MAX_CONCURRENT_BUILDS` | `2` | Builds that run at once |
-| `MAX_QUEUED_BUILDS` | `8` | Builds waiting in the queue, more get HTTP 503 |
-| `CACHE_ENTRIES` | `200` | Cached build results |
-| `DATA_DIR` | `./data` | Projects database and sketch files |
-| `ARDUINO_CLI` | `arduino-cli` | Path to the CLI |
+Alternatively, build `Dockerfile.compiler`, which contains the same toolchain.
 
-The request body limit follows from `MAX_SKETCH_BYTES` and `MAX_SKETCH_FILES`. Behind nginx, `client_max_body_size` in `deploy/nginx.conf` (16 MB) must stay above it.
+Both services are configured through environment variables (see `config.ts` in each package):
+
+| Variable | Service | Default | Meaning |
+| --- | --- | --- | --- |
+| `MAX_SKETCH_FILES` | both | `64` | Files in one project |
+| `MAX_SKETCH_BYTES` | both | `1048576` (1 MiB) | Total size of a project's files, in UTF-8 bytes |
+| `DATA_DIR` | server | `./data` | Projects database and sketch files |
+| `COMPILER_URL` | server | `http://127.0.0.1:3002` | Base URL of the compile service |
+| `COMPILE_TIMEOUT_MS` | server | `85000` | How long `/api/compile` waits for it (HTTP 504 after that) |
+| `BUILD_TIMEOUT_MS` | compiler | `60000` | Time limit of one build |
+| `MAX_CONCURRENT_BUILDS` | compiler | `2` | Builds that run at once |
+| `MAX_QUEUED_BUILDS` | compiler | `8` | Builds waiting in the queue, more get HTTP 503 |
+| `CACHE_ENTRIES` | compiler | `200` | Cached build results |
+| `ARDUINO_CLI` | compiler | `arduino-cli` | Path to the CLI |
+| `HOST` / `PORT` | both | `127.0.0.1` / `3001` (server), `3002` (compiler) | Listen address |
+
+Set the sketch limits the same in both services. The request body limit follows from them. Behind nginx, `client_max_body_size` in `deploy/nginx.conf` (16 MB) must stay above it.
 
 It will run a local development server, and you can access the project at [http://localhost:3000/](http://localhost:3000/) (the default port is 3000 unless otherwise configured).
 
@@ -77,7 +87,7 @@ Docker builds cannot run git, because `.git` is not in the build context. Pass t
 
 ### Docker deployment
 
-`compose.yaml` runs the whole app: `server` (the `Dockerfile`, compile server with the pinned toolchain) and `web` (`Dockerfile.web`, the built frontend served by nginx, which proxies `/api` to `server`). Projects are kept in the `projects` volume.
+`compose.yaml` runs the whole app: `web` (`Dockerfile.web`, the built frontend served by nginx, which proxies `/api` to `server`), `server` (the `Dockerfile`, the API server, without a toolchain) and `compiler` (`Dockerfile.compiler`, the compile service with the pinned toolchain). Projects are kept in the `projects` volume, which only `server` mounts. `compiler` builds untrusted code, so it runs with a read-only filesystem (only `/tmp` is writable), no capabilities, and only on the internal `build` network: it can answer `server` but cannot reach the Internet.
 
 ```sh
 APP_VERSION=$(git describe --tags --always --dirty) docker compose up -d --build   # http://<host>:8080
@@ -96,8 +106,8 @@ On the Mac, in the repository:
 ```sh
 export APP_VERSION=$(git describe --tags --always --dirty)
 DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose build
-docker image inspect --format '{{.Architecture}}' ledsim-server:latest ledsim-web:latest   # both: amd64
-docker save -o ledsim-images.tar ledsim-server:latest ledsim-web:latest
+docker image inspect --format '{{.Architecture}}' ledsim-server:latest ledsim-compiler:latest ledsim-web:latest   # all: amd64
+docker save -o ledsim-images.tar ledsim-server:latest ledsim-compiler:latest ledsim-web:latest
 ```
 
 Copy `ledsim-images.tar` and `deploy/compose.yaml` (it uses the prebuilt images and builds nothing) into one folder on the Windows machine. There, in PowerShell with Docker Desktop running (Linux containers):

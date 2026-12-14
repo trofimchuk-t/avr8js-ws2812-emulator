@@ -1,0 +1,53 @@
+# Compile service (packages/compiler) with a pinned, reproducible toolchain. Stateless: it never
+# sees the project data, and compose runs it read-only, without network access to the outside.
+# Keep the versions in sync with packages/compiler/config.ts (it refuses to start on a mismatch).
+FROM node:24-slim
+
+ARG ARDUINO_CLI_VERSION=1.5.1
+ARG AVR_CORE_VERSION=1.8.8
+ARG FASTLED_VERSION=3.6.0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh \
+    | BINDIR=/usr/local/bin sh -s ${ARDUINO_CLI_VERSION} \
+    && apt-get purge -y curl && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && corepack enable
+
+# Run as an unprivileged user; the toolchain lives in its home directory.
+RUN useradd --create-home --shell /usr/sbin/nologin builder
+USER builder
+WORKDIR /home/builder/app
+
+RUN arduino-cli core update-index \
+    && arduino-cli core install arduino:avr@${AVR_CORE_VERSION} \
+    && arduino-cli lib install FastLED@${FASTLED_VERSION} \
+    && rm -rf ~/.arduino15/staging ~/.arduino15/library_index.json* \
+    # An empty library index: without one arduino-cli tries to download it on every run, which
+    # fails without network and adds errors to every build's output. Compiling does not use it.
+    && echo '{"libraries":[]}' > ~/.arduino15/library_index.json
+
+# Workspaces: every workspace's package.json must be present for a frozen-lockfile install.
+# The web app and the API server are not needed here, so their manifests are stubs.
+COPY --chown=builder package.json yarn.lock ./
+COPY --chown=builder packages/engine/package.json ./packages/engine/
+COPY --chown=builder packages/compiler/package.json ./packages/compiler/
+RUN for p in web server; do \
+      mkdir -p packages/$p \
+      && echo "{\"name\":\"@avr8js-ws2812/$p\",\"version\":\"0.0.0\",\"private\":true}" > packages/$p/package.json; \
+    done \
+    && yarn install --frozen-lockfile --production \
+    && yarn cache clean
+COPY --chown=builder packages/engine ./packages/engine
+COPY --chown=builder packages/compiler ./packages/compiler
+
+# With a read-only root filesystem only /tmp (a tmpfs in compose) is writable: the sketch
+# folders, the core build cache and the downloads folder (created on every arduino-cli start,
+# though nothing is downloaded) go there.
+ENV HOST=0.0.0.0 PORT=3002 \
+    ARDUINO_BUILD_CACHE_PATH=/tmp/arduino-cache \
+    ARDUINO_DIRECTORIES_DOWNLOADS=/tmp/arduino-downloads
+EXPOSE 3002
+WORKDIR /home/builder/app/packages/compiler
+CMD ["node", "main.ts"]

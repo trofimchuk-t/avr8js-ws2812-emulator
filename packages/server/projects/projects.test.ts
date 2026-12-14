@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createLedConfig } from "@avr8js-ws2812/engine";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
-import { Compiler } from "../compiler.ts";
+import { HttpCompileClient } from "../compile-client.ts";
 import { loadConfig } from "../config.ts";
 import { FileSketchStorage } from "./file-sketch-storage.ts";
 import { ProjectService } from "./service.ts";
@@ -26,7 +26,7 @@ function setup() {
     limits: config,
     log: { warn: (m) => warnings.push(m) },
   });
-  const app = buildApp(config, new Compiler(config), service);
+  const app = buildApp(config, new HttpCompileClient(config.compilerUrl, 1000), service);
   return { dir, warnings, repo, storage, service, app };
 }
 

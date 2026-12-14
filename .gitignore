@@ -6,7 +6,9 @@ venv/
 env/
 
 # Ignore IDE/editor specific files
-.vscode/
+.vscode/*
+# Shared: the dev tasks (compile service, API server, web app).
+!.vscode/tasks.json
 .idea/
 
 # Ignore OS generated files

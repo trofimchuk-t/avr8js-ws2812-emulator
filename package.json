@@ -8,6 +8,7 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24",
+    "concurrently": "10.1.0",
     "eslint": "10.13.0",
     "eslint-config-prettier": "10.1.8",
     "globals": "17.13.0",
@@ -17,8 +18,10 @@
     "vitest": "^5.1.0"
   },
   "scripts": {
+    "dev": "concurrently --kill-others --names compiler,server,web --prefix-colors magenta,cyan,green yarn:compiler yarn:server yarn:start",
     "start": "yarn workspace @avr8js-ws2812/web start",
     "server": "yarn workspace @avr8js-ws2812/server start",
+    "compiler": "yarn workspace @avr8js-ws2812/compiler start",
     "typecheck": "yarn workspaces run typecheck",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

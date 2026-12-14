@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_MAX_SKETCH_BYTES, DEFAULT_MAX_SKETCH_FILES, loadConfig } from "./config.ts";
+import { DEFAULT_SKETCH_FILE_LIMITS } from "@avr8js-ws2812/engine";
+import { loadConfig } from "./config.ts";
 
 describe("loadConfig", () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -13,9 +14,11 @@ describe("loadConfig", () => {
   it("falls back to the defaults for missing or invalid values", () => {
     vi.stubEnv("MAX_SKETCH_FILES", "");
     vi.stubEnv("MAX_SKETCH_BYTES", "lots");
-    expect(loadConfig()).toMatchObject({
-      maxSketchFiles: DEFAULT_MAX_SKETCH_FILES,
-      maxSketchBytes: DEFAULT_MAX_SKETCH_BYTES,
-    });
+    expect(loadConfig()).toMatchObject(DEFAULT_SKETCH_FILE_LIMITS);
+  });
+
+  it("reads the compile service URL without a trailing slash", () => {
+    vi.stubEnv("COMPILER_URL", "http://compiler:3002/");
+    expect(loadConfig().compilerUrl).toBe("http://compiler:3002");
   });
 });

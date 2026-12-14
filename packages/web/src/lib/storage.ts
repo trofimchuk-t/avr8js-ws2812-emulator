@@ -20,12 +20,17 @@ export function writePref(key: string, value: unknown) {
   }
 }
 
-/** `useState` that is remembered in localStorage. */
+/** `useState` that is remembered in localStorage. A new `key` reads that key's stored value. */
 export function usePref<T>(key: string, fallback: T) {
-  const [value, setValue] = useState<T>(() => readPref(key, fallback));
+  const [state, setState] = useState(() => ({ key, value: readPref(key, fallback) }));
+  let value = state.value;
+  if (state.key !== key) {
+    value = readPref(key, fallback);
+    setState({ key, value });
+  }
   const set = useCallback(
     (next: T) => {
-      setValue(next);
+      setState({ key, value: next });
       writePref(key, next);
     },
     [key],

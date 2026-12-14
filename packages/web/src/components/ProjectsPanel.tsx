@@ -20,7 +20,8 @@ function ago(iso: string) {
   return "just now";
 }
 
-export function ProjectsPanel() {
+/** `onOpen` runs on a double click: the project is selected and the editor should show its files. */
+export function ProjectsPanel({ onOpen }: { onOpen: () => void }) {
   const {
     projects,
     selectedId,
@@ -81,7 +82,11 @@ export function ProjectsPanel() {
                   aria-current={p.id === selectedId || undefined}
                   className={p.id === selectedId ? "tree-row active" : "tree-row"}
                 >
-                  <button className="tree-label two-line" onClick={() => select(p.id)}>
+                  <button
+                    className="tree-label two-line"
+                    onClick={() => select(p.id)}
+                    onDoubleClick={onOpen}
+                  >
                     <FolderOpen size={15} aria-hidden />
                     <span className="tree-text">
                       <span className="truncate">{p.name}</span>

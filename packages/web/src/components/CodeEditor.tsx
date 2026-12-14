@@ -8,7 +8,9 @@ import type { EditorSettings } from "../lib/settings";
 // C++ only needs the generic editor worker (no language-service worker).
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
-const uriOf = (name: string) => monaco.Uri.parse(`inmemory://project/${name}`);
+/** Models are per project, so a file of one project never shares text or undo history with another. */
+const uriOf = (projectId: string, name: string) =>
+  monaco.Uri.parse(`inmemory://project/${encodeURIComponent(projectId)}/${name}`);
 
 /** A request to show a position; `seq` makes repeated jumps to the same place count. */
 export interface JumpTarget {
@@ -18,8 +20,14 @@ export interface JumpTarget {
   seq: number;
 }
 
-/** One editor with a model per file. The parent owns the text; edits are reported through `onChange`. */
+/**
+ * One editor with a model per file. The parent owns the text; edits are reported through
+ * `onChange`. The editor stays mounted when `projectId` changes; the models of the previous
+ * project are disposed.
+ */
 export function CodeEditor({
+  projectId,
+  hidden,
   files,
   active,
   theme,
@@ -28,6 +36,9 @@ export function CodeEditor({
   jump,
   onChange,
 }: {
+  projectId: string;
+  /** Kept mounted but not shown (while a project is loading). */
+  hidden: boolean;
   files: SketchFile[];
   active: string;
   theme: "light" | "dark";
@@ -39,8 +50,8 @@ export function CodeEditor({
 }) {
   const container = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
-  const latest = useRef({ files, onChange });
-  latest.current = { files, onChange };
+  const latest = useRef({ projectId, files, onChange });
+  latest.current = { projectId, files, onChange };
 
   useEffect(() => {
     const instance = monaco.editor.create(container.current!, {
@@ -57,7 +68,9 @@ export function CodeEditor({
     const subscription = instance.onDidChangeModelContent(() => {
       const model = instance.getModel();
       if (!model) return;
-      const name = model.uri.path.slice(1);
+      // The path is "/<project id>/<file name>"; ignore models of a project being left.
+      const [, owner, name] = model.uri.path.split("/");
+      if (owner !== latest.current.projectId) return;
       const current = latest.current.files.find((f) => f.name === name);
       // Ignore the echo of text we just pushed in ourselves.
       if (current && current.content !== model.getValue()) {
@@ -75,19 +88,19 @@ export function CodeEditor({
   }, []);
 
   useEffect(() => {
-    const wanted = new Set(files.map((f) => uriOf(f.name).toString()));
+    const wanted = new Set(files.map((f) => uriOf(projectId, f.name).toString()));
     for (const model of monaco.editor.getModels()) {
       if (model.uri.scheme === "inmemory" && !wanted.has(model.uri.toString())) model.dispose();
     }
     for (const file of files) {
-      const uri = uriOf(file.name);
+      const uri = uriOf(projectId, file.name);
       const model =
         monaco.editor.getModel(uri) ?? monaco.editor.createModel(file.content, "cpp", uri);
       if (model.getValue() !== file.content) model.setValue(file.content);
     }
-    const model = monaco.editor.getModel(uriOf(active));
+    const model = monaco.editor.getModel(uriOf(projectId, active));
     if (model && editor.current?.getModel() !== model) editor.current?.setModel(model);
-  }, [files, active]);
+  }, [projectId, files, active]);
 
   useEffect(() => {
     editor.current?.updateOptions({
@@ -98,7 +111,7 @@ export function CodeEditor({
 
   useEffect(() => {
     for (const file of files) {
-      const model = monaco.editor.getModel(uriOf(file.name));
+      const model = monaco.editor.getModel(uriOf(projectId, file.name));
       if (!model) continue;
       monaco.editor.setModelMarkers(
         model,
@@ -124,13 +137,13 @@ export function CodeEditor({
           }),
       );
     }
-  }, [diagnostics, files]);
+  }, [projectId, diagnostics, files]);
 
   // Runs after the model switch above, so the target file is already shown.
   useEffect(() => {
     const instance = editor.current;
     if (!jump || !instance) return;
-    const model = monaco.editor.getModel(uriOf(jump.file));
+    const model = monaco.editor.getModel(uriOf(latest.current.projectId, jump.file));
     if (!model) return;
     if (instance.getModel() !== model) instance.setModel(model);
     const position = { lineNumber: jump.line, column: jump.column ?? 1 };
@@ -142,5 +155,5 @@ export function CodeEditor({
   // The Monaco theme is global; it follows the app theme.
   useEffect(() => monaco.editor.setTheme(theme === "dark" ? "vs-dark" : "vs"), [theme]);
 
-  return <div className="code-editor" ref={container} />;
+  return <div className="code-editor" ref={container} hidden={hidden} />;
 }

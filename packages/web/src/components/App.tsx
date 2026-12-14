@@ -200,7 +200,6 @@ function Projects() {
         onCreate={(draft) => actions.create(draft)}
       />
       <ProjectEditor
-        key={selectedId ?? "none"}
         id={selectedId}
         onSaved={onSaved}
         message={message}

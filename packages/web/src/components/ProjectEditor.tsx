@@ -3,6 +3,7 @@ import {
   LINE_ENDING_TEXT,
   createLedConfig,
   parseSketchConfig,
+  type SketchFile,
 } from "@avr8js-ws2812/engine";
 import { Files, FolderKanban, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -31,6 +32,7 @@ import { HardwarePanel } from "./HardwarePanel";
 import { Header } from "./Header";
 import type { MatrixHandle } from "./Matrix";
 import { PreviewPanel } from "./PreviewPanel";
+import { useProjectActions } from "./ProjectActions";
 import { ProjectsPanel } from "./ProjectsPanel";
 import { SettingsDialog, ShortcutsDialog } from "./SettingsDialogs";
 import { Toolbar } from "./Toolbar";
@@ -41,8 +43,13 @@ type SideTab = "files" | "projects";
 /** Height of the console tab bar; the console collapses to it rather than disappearing. */
 const CONSOLE_BAR_PX = 34;
 const PLACEHOLDER_LED = createLedConfig({ count: 8 });
+const NO_FILES: SketchFile[] = [];
 
-/** The whole workspace for one project (keyed by project id in `App`). */
+/**
+ * The workspace: the layout, the sidebar and the open project. The layout and the projects list
+ * stay mounted when another project is opened; the panels that show the project are keyed by its
+ * id, and the state held here is reset below.
+ */
 export function ProjectEditor({
   id,
   onSaved,
@@ -126,6 +133,24 @@ export function ProjectEditor({
     }));
   };
 
+  // Another project: drop what belonged to the previous one.
+  const [shownId, setShownId] = useState(id);
+  if (shownId !== id) {
+    setShownId(id);
+    setActive("");
+    setJump(null);
+    setPreviewMaximized(false);
+  }
+  const { stop: stopSim, clearCompileOutput, clearSerial } = sim;
+  useEffect(
+    () => () => {
+      stopSim();
+      clearCompileOutput();
+      clearSerial();
+    },
+    [id, stopSim, clearCompileOutput, clearSerial],
+  );
+
   const toggleConsole = () => {
     const panel = consolePanel.current;
     if (!panel) return;
@@ -170,7 +195,10 @@ export function ProjectEditor({
   }, []);
 
   const activeFile = draft?.files.some((f) => f.name === active) ? active : (draft?.main ?? "");
-  const shownLed = draft?.led ?? PLACEHOLDER_LED;
+  // While the draft loads, the list already knows the project's LEDs: no flash of the placeholder.
+  const { projects } = useProjectActions();
+  const listedLed = projects.find((p) => p.id === id)?.led;
+  const shownLed = draft?.led ?? listedLed ?? PLACEHOLDER_LED;
 
   let editorPlaceholder: string | null = null;
   if (!id) editorPlaceholder = "Create a project to start.";
@@ -205,7 +233,8 @@ export function ProjectEditor({
         runState={sim.runState}
         nanos={sim.nanos}
         speed={sim.speed}
-        disabled={!draft}
+        // Not while a project loads (a few ms): Run would flash; a click then does nothing.
+        disabled={!id || !!loadError}
         onRun={() => draft && void sim.run(draft)}
         onStop={stop}
         onPause={sim.pause}
@@ -260,9 +289,10 @@ export function ProjectEditor({
             className="panel sidebar"
           >
             {sideTab === "projects" ? (
-              <ProjectsPanel />
+              <ProjectsPanel onOpen={() => setSideTab("files")} />
             ) : draft ? (
               <FilesPanel
+                key={id}
                 files={draft.files}
                 active={activeFile}
                 main={draft.main}
@@ -305,24 +335,25 @@ export function ProjectEditor({
                 {editorPlaceholder || !draft ? (
                   <div className="placeholder">{editorPlaceholder}</div>
                 ) : (
-                  <>
-                    <FileTabs
-                      files={draft.files}
-                      active={activeFile}
-                      main={draft.main}
-                      onSelect={setActive}
-                    />
-                    <CodeEditor
-                      files={draft.files}
-                      active={activeFile}
-                      theme={theme}
-                      settings={settings}
-                      diagnostics={diagnostics}
-                      jump={jump}
-                      onChange={editFile}
-                    />
-                  </>
+                  <FileTabs
+                    files={draft.files}
+                    active={activeFile}
+                    main={draft.main}
+                    onSelect={setActive}
+                  />
                 )}
+                {/* Stays mounted across projects, so Monaco is not recreated on every switch. */}
+                <CodeEditor
+                  projectId={id ?? ""}
+                  hidden={!draft}
+                  files={draft?.files ?? NO_FILES}
+                  active={activeFile}
+                  theme={theme}
+                  settings={settings}
+                  diagnostics={diagnostics}
+                  jump={jump}
+                  onChange={editFile}
+                />
               </Panel>
               <Separator className="resize-handle" />
               <Panel
@@ -336,6 +367,7 @@ export function ProjectEditor({
                 className="panel"
               >
                 <ConsoleDock
+                  key={id}
                   compileOutput={sim.compileOutput}
                   diagnostics={diagnostics}
                   onJump={jumpTo}
@@ -376,6 +408,7 @@ export function ProjectEditor({
             >
               <Panel id="preview" minSize={120} className="panel">
                 <PreviewPanel
+                  key={id}
                   led={shownLed}
                   matrix={matrix}
                   onChange={draft ? (led) => update({ led }) : undefined}
